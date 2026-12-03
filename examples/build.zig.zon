@@ -25,7 +25,7 @@
     .fingerprint = 0x7bd0ad455ec6116a, // Changing this has security and trust implications.
     // Tracks the earliest Zig version that the package considers to be a
     // supported use case.
-    .minimum_zig_version = "0.15.2",
+    .minimum_zig_version = "0.17.1",
     // This field is optional.
     // Each dependency must either provide a `url` and `hash`, or a `path`.
     // `zig build --fetch` can be used to fetch all dependencies of a package, recursively.
@@ -33,13 +33,10 @@
     // internet connectivity.
     .dependencies = .{
         .microzig = .{
-            .url = "git+https://github.com/ZigEmbeddedGroup/microzig?ref=main#98daad1dd14c60ffce2e1afaea456c930692ffd7",
-            .hash = "microzig-0.15.0-D20YSTG2zQCrfNxZUdfI5BiLsJFlikVyeLjKqDlv-2Q-",
+            .url = "https://github.com/ZigEmbeddedGroup/microzig/releases/download/0.17.46/microzig.tar.gz",
+            .hash = "microzig-0.17.46-D20YSRrLAACFrLaVCdorBBY3-16uIX0z_cCPaWLc5CiN",
         },
-        .ir = .{
-            .url = "https://github.com/cswank/ir/archive/refs/tags/v1.0.2.tar.gz",
-            .hash = "ir-0.0.0-RNtv6UYhAABSAgF38XqLeAcIyrXreo_BNeqnP9DoJgrQ",
-        },
+        .ir = .{ .path = ".." },
     },
     .paths = .{
         "build.zig",

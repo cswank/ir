@@ -14,24 +14,40 @@ const uart = rp2xxx.uart.instance.num(0);
 const tx_pin = gpio.num(0);
 const baud_rate = 115200;
 
-pub const microzig_options = microzig.Options{
+pub const panic = microzig.panic;
+
+pub const std_options = microzig.std_options(.{
     .log_level = .debug,
     .logFn = rp2xxx.uart.log,
-    .interrupts = .{ .IO_IRQ_BANK0 = .{ .c = callback } },
+});
+
+pub const microzig_options: microzig.Options = .{
+    .interrupts = .{ .IO_IRQ_BANK0 = .{ .c = &callback } },
 };
 
+comptime {
+    _ = microzig.export_startup();
+}
+
 var t1: time.Absolute = undefined;
-var t2: time.Absolute = undefined;
 var parser = ir.NEC{};
+
+// Written by the interrupt handler, consumed by main.  Only touch it with
+// interrupts disabled, through `pendingPtr()`.
+var pending: ?(ir.Error!ir.Message) = null;
+
+fn pendingPtr() *volatile ?(ir.Error!ir.Message) {
+    return &pending;
+}
 
 fn callback() linksection(".ram_text") callconv(.c) void {
     var iter = gpio.IrqEventIter{};
     while (iter.next()) |e| {
         switch (e.pin) {
             ir_input => {
-                t2 = rptime.get_time_since_boot();
+                const t2 = rptime.get_time_since_boot();
                 if (parser.put(t2.diff(t1).to_us())) {
-                    checkIR();
+                    pendingPtr().* = parser.value();
                 }
                 t1 = t2;
             },
@@ -40,17 +56,19 @@ fn callback() linksection(".ram_text") callconv(.c) void {
     }
 }
 
-fn checkIR() void {
-    if (parser.value()) |msg| {
-        std.log.debug("addr: {x:0>2}, cmd: {x:0>2}", .{ msg.address, msg.command });
-        led.toggle();
-    } else |_| {
+fn checkIR(result: ir.Error!ir.Message) void {
+    const msg = result catch |err| {
+        std.log.debug("value() error: {}", .{err});
         blink(5);
-    }
+        return;
+    };
+
+    std.log.debug("addr: {x:0>2}, cmd: {x:0>2}, repeat: {}", .{ msg.address, msg.command, msg.repeat });
+    if (!msg.repeat) led.toggle();
 }
 
 fn blink(n: u4) void {
-    for (0..n * 2) |_| {
+    for (0..@as(usize, n) * 2) |_| {
         led.toggle();
         rptime.sleep_ms(250);
     }
@@ -58,9 +76,16 @@ fn blink(n: u4) void {
 
 pub fn main() !void {
     init();
-    t1 = rptime.get_time_since_boot();
     while (true) {
-        rptime.sleep_ms(10_000);
+        // Check and sleep with interrupts masked so a message that arrives
+        // between the check and the wfi still wakes us up.
+        microzig.interrupt.disable_interrupts();
+        const result = pendingPtr().*;
+        pendingPtr().* = null;
+        if (result == null) microzig.cpu.wfi();
+        microzig.interrupt.enable_interrupts();
+
+        if (result) |r| checkIR(r);
     }
 }
 
@@ -68,9 +93,6 @@ fn init() void {
     ir_input.set_function(.sio);
     ir_input.set_direction(.in);
     ir_input.set_pull(.up);
-    ir_input.set_irq_enabled(gpio.IrqEvents{ .fall = 1, .rise = 1 }, true);
-
-    microzig.interrupt.enable(.IO_IRQ_BANK0);
 
     led.set_function(.sio);
     led.set_direction(.out);
@@ -83,4 +105,9 @@ fn init() void {
     });
 
     rp2xxx.uart.init_logger(uart);
+
+    // enable the edge interrupt last, once t1 and the logger are ready
+    t1 = rptime.get_time_since_boot();
+    ir_input.set_irq_enabled(gpio.IrqEvents{ .fall = 1, .rise = 1 }, true);
+    microzig.interrupt.enable(.IO_IRQ_BANK0);
 }

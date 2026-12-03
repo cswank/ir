@@ -3,24 +3,39 @@ IR is a library for parsing and generating NEC IR remote control signals.
 
 Process the IR signal by calculating the time, in microseconds, between
 each rising/falling and falling/rising edge in the signal (pulses in the
-example below).  If put() returns true, then a full packet has been received.
+example below).  If put() returns true, then a full packet (or a repeat
+code) has been received.
 #+begin_src zig
   var nec = ir.NEC{};
-  for (pulses, 0..) |_, i| {
-    	if (nec.put(pulses[i])) {
-    		break;
-    	}
+  for (pulses) |p| {
+      if (nec.put(p)) break;
   }
   const msg = try nec.value();
-  std.log.debug("address: 0x{x}, command: 0x{x}", .{msg.address, msg.command});
+  std.log.debug("address: 0x{x}, command: 0x{x}, repeat: {}", .{ msg.address, msg.command, msg.repeat });
 #+end_src
+
+value() returns an ~ir.Error~: ~Incomplete~ (no full frame yet),
+~InvalidAddress~ or ~InvalidCommand~ (an inverted byte didn't match), or
+~UnexpectedRepeat~ (a repeat code with no valid message before it).
+
+Options:
+- ~tolerance_pct~ (default 25): how far, in percent, a pulse may be from its
+  nominal length.
+- ~extended~ (default false): extended NEC, a 16-bit address with no
+  inverted address byte.
+
+While a button is held, remotes send a short repeat code about every 108ms
+instead of the full frame.  value() returns it as the last message received
+with ~repeat~ set to true.
 
 Generate an IR packet:
 #+begin_src zig
-  var nec = ir.NEC{};
-  var packet: [66]u32 = undefined;
-  nec.generate(message{ .address = 0x16, .command = 0x04 }, &pulses);
+  const nec = ir.NEC{};
+  var packet: [ir.packet_len]u32 = undefined;
+  nec.generate(.{ .address = 0x16, .command = 0x04 }, &packet);
 #+end_src
+
+Send ~ir.repeat_packet~ to repeat the last packet.
 
 Example of sending the IR packet with pico and zig
 #+begin_src zig
@@ -37,10 +52,15 @@ Example of sending the IR packet with pico and zig
       .GPIO25 = .{ .name = "led", .direction = .out },
   };
 
-  const pins = pin_config.pins();
+  pub const panic = microzig.panic;
+  pub const std_options = microzig.std_options(.{});
+
+  comptime {
+      _ = microzig.export_startup();
+  }
 
   pub fn main() !void {
-      pin_config.apply();
+      const pins = pin_config.apply();
 
       // For 38kHz:
       // System clock is 125MHz
@@ -48,29 +68,31 @@ Example of sending the IR packet with pico and zig
       // For 38kHz: 125000000 / 38000 ≈ 3289.47
       // Using DIV=1.0, WRAP=3288 gives ~38.02kHz
 
-      const div_int: u8 = 1;
-      const div_frac: u8 = 0;
       const top: u16 = 3288;
 
       const slice = pins.gpio16.slice();
-      slice.set_clk_div(div_int, div_frac);
+      slice.set_clk_div(.{ .int = 1, .frac = 0 });
       slice.set_wrap(top);
       pins.gpio16.set_level(top / 2); // 50% duty cycle
 
-      var packet: [67]u32 = undefined;
-      var nec = ir.NEC{};
-      nec.generate(ir.message{ .address = 0x04, .command = 0x08 }, &packet);
+      var packet: [ir.packet_len]u32 = undefined;
+      const nec = ir.NEC{};
+      nec.generate(ir.Message{ .address = 0x04, .command = 0x08 }, &packet);
 
       var toggle: u16 = 0;
       while (true) {
           slice.enable();
           pins.led.toggle();
+          toggle = 0;
           for (packet) |duration| {
               toggle = 1 - toggle;
               pins.gpio16.set_level((top / 2) * toggle);
               rptime.sleep_us(duration);
           }
 
+          // drive the output low before stopping the slice so the LED isn't left on
+          pins.gpio16.set_level(0);
+          rptime.sleep_us(30);
           slice.disable();
           rptime.sleep_ms(5000);
       }
